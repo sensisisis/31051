@@ -15,6 +15,23 @@ jobs:
           unzip -q 3105-main-redesign.zip
           find 3105-main-src -maxdepth 2 -name '*.xcodeproj' -print
 
+      - name: Verificar política de prueba segura
+        run: |
+          cp 3105-main-src/ThreeOneOSFive/helpers/SupportPolicy.swift /tmp/verify-safe.swift
+          cat >> /tmp/verify-safe.swift <<'SWIFT'
+          precondition(FaxAuraSafeRuntime.isEnabled)
+          precondition(!FaxAuraSafeRuntime.protectedOperationsAllowed)
+          for v in [(27, 0, 1), (27, 0, 2), (27, 1, 0), (27, 2, 0), (28, 0, 0)] {
+              precondition(FaxAuraSafeRuntime.permitsAppLaunch(major: v.0, minor: v.1, patch: v.2))
+              precondition(FaxAuraSafeRuntime.isTargetTestVersion(major: v.0, minor: v.1, patch: v.2))
+              precondition(!ExploitSupportPolicy.isSupported(major: v.0, minor: v.1, patch: v.2, build: "unverified"))
+          }
+          precondition(!FaxAuraSafeRuntime.permitsAppLaunch(major: 15, minor: 0, patch: 0))
+          precondition(!FaxAuraSafeRuntime.isTargetTestVersion(major: 27, minor: 0, patch: 0))
+          precondition(!ExploitSupportPolicy.supportsKernelExploit(major: 18, minor: 1, patch: 0))
+          print("SAFE_POLICY_TESTS_OK: runtime accepted for testing; protected access denied")
+          SWIFT
+          swift /tmp/verify-safe.swift
       - name: Compilar aplicación unsigned
         run: |
           mkdir -p build/App
