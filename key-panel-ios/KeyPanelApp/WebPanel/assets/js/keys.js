@@ -136,7 +136,7 @@
             row.innerHTML = `
                 <div class="key-row-main">
                     <code>${escapeHtml(key)}</code>
-                    <span class="key-row-meta">${item.expiration === 'PERMANENTE' ? 'Permanente' : `Vence ${formatDate(Number(item.expiration))}`} · ${item.hwid ? `HWID ${escapeHtml(item.hwid)}` : 'Libre'}</span>
+                    <span class="key-row-meta">${item.durationLabel ? `${escapeHtml(item.durationLabel)} · ` : ''}${item.expiration === 'PERMANENTE' ? 'Permanente' : `Vence ${formatDate(Number(item.expiration))}`} · ${item.hwid ? `HWID ${escapeHtml(item.hwid)}` : 'Libre'}</span>
                 </div>
                 <div class="key-row-actions">
                     ${item.hwid ? `<button type="button" class="key-reset-button" data-key="${escapeHtml(key)}">Liberar</button>` : ''}
@@ -173,11 +173,8 @@
         try {
             const snapshot = await database.ref(`keys/${normalized}`).once('value');
             const item = snapshot.val();
-            if (!item || item.status === 'REVOKED') return false;
+            if (!item || String(item.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') return false;
             if (item.expiration !== 'PERMANENTE' && Number(item.expiration) <= Date.now()) return false;
-            const hwid = generateHWID();
-            if (item.hwid && item.hwid !== hwid) return false;
-            if (!item.hwid) await database.ref(`keys/${normalized}`).update({ hwid, lastUsedAt: Date.now() });
             return true;
         } catch (error) {
             return false;
@@ -212,11 +209,20 @@
         setMessage(validationMessage, '', null);
     }
 
-    function getDurationDays() {
+    function getDuration() {
+        if (durationSelect.value === '5h') {
+            return { milliseconds: 5 * 60 * 60 * 1000, days: 5 / 24, hours: 5, label: '5 horas' };
+        }
         const days = durationSelect.value === 'custom'
             ? Number.parseInt(customDurationInput.value, 10)
             : Number.parseInt(durationSelect.value, 10);
-        return Number.isInteger(days) && days >= 1 && days <= 3650 ? days : null;
+        if (!Number.isInteger(days) || days < 1 || days > 3650) return null;
+        return {
+            milliseconds: days * DAY_MS,
+            days,
+            hours: days * 24,
+            label: `${days} ${days === 1 ? 'día' : 'días'}`,
+        };
     }
 
     function downloadJson(data) {
@@ -271,23 +277,26 @@
             setMessage(generatorMessage, 'Firebase no está conectado.', 'error');
             return;
         }
-        const days = getDurationDays();
-        if (!days) {
-            setMessage(generatorMessage, 'Indica entre 1 y 3650 días.', 'error');
+        const duration = getDuration();
+        if (!duration) {
+            setMessage(generatorMessage, 'Elige 5 horas o indica entre 1 y 3650 días.', 'error');
             return;
         }
         const value = createKeyValue();
+        const createdAt = Date.now();
         const item = {
             key: value,
-            durationDays: days,
-            createdAt: Date.now(),
-            expiration: Date.now() + days * DAY_MS,
+            durationDays: duration.days,
+            durationHours: duration.hours,
+            durationLabel: duration.label,
+            createdAt,
+            expiration: createdAt + duration.milliseconds,
             hwid: null,
             status: 'ACTIVE',
         };
         try {
             await database.ref(`keys/${value}`).set(item);
-            setMessage(generatorMessage, `Key creada en la nube: ${value}`, 'success');
+            setMessage(generatorMessage, `Key creada (${duration.label}) en la nube: ${value}`, 'success');
         } catch (error) {
             setMessage(generatorMessage, 'No se pudo guardar la key. Revisa las reglas de Firebase.', 'error');
         }
