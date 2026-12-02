@@ -33,10 +33,10 @@ jobs:
         run: |
           mkdir -p build/Payload
           cp -R build/App/3105.app build/Payload/
-          (cd build && zip -qr ThreeOneOSFive-unsigned.ipa Payload)
+          (cd build && zip -qr "Fax Aura.ipa" Payload)
 
       - name: Publicar IPA como artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: ThreeOneOSFive-unsigned
-          path: build/ThreeOneOSFive-unsigned.ipa
+          name: Fax Aura
+          path: build/Fax Aura.ipa
