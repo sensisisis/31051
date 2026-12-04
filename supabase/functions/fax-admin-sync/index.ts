@@ -155,22 +155,26 @@ async function state(db: SupabaseClient): Promise<Response> {
   if (!Array.isArray(locked) || locked.length > 500 || !locked.every((id) => typeof id === "string" && UUID_RE.test(id))
       || !replacements || typeof replacements !== "object" || Array.isArray(replacements)) fail(500, "State unavailable");
   const replacementsMap = replacements as Record<string, unknown>;
-  const ids = [...new Set([...Object.keys(replacementsMap), ...Object.values(replacementsMap).filter((value): value is string => typeof value === "string")])];
-  if (ids.some((id) => !UUID_RE.test(id))) fail(500, "State unavailable");
+  const rows = await checked<Array<Json>>(db.from("fax_shared_patch_packages")
+    .select("package_id,storage_path,filename,sha256,size_bytes,uploaded_at,is_active")
+    .order("uploaded_at", { ascending: false }).limit(500));
   const packages: Record<string, unknown> = {};
-  if (ids.length) {
-    const rows = await checked<Array<Json>>(db.from("fax_shared_patch_packages")
-      .select("package_id,storage_path,filename,sha256,size_bytes,uploaded_at").in("package_id", ids));
-    for (const item of rows ?? []) {
-      const signed = await db.storage.from(BUCKET).createSignedUrl(String(item.storage_path), SIGNED_URL_SECONDS);
-      if (signed.error || !signed.data?.signedUrl) fail(503, "State unavailable");
-      packages[String(item.package_id)] = {
-        filename: item.filename, sha256: item.sha256, size_bytes: item.size_bytes,
-        uploaded_at: item.uploaded_at, url: signed.data.signedUrl,
-      };
+  const removedPackageIDs: string[] = [];
+  for (const item of rows ?? []) {
+    const id = String(item.package_id).toLowerCase();
+    if (!UUID_RE.test(id)) fail(500, "State unavailable");
+    if (item.is_active !== true) {
+      removedPackageIDs.push(id);
+      continue;
     }
+    const signed = await db.storage.from(BUCKET).createSignedUrl(String(item.storage_path), SIGNED_URL_SECONDS);
+    if (signed.error || !signed.data?.signedUrl) fail(503, "State unavailable");
+    packages[id] = {
+      filename: item.filename, sha256: item.sha256, size_bytes: item.size_bytes,
+      uploaded_at: item.uploaded_at, url: signed.data.signedUrl,
+    };
   }
-  return reply({ locked_patch_ids: locked, replacements, version: row?.version ?? 0, updated_at: row?.updated_at ?? null, packages });
+  return reply({ locked_patch_ids: locked, replacements, version: row?.version ?? 0, updated_at: row?.updated_at ?? null, packages, removed_package_ids: removedPackageIDs });
 }
 function normalizedReplacements(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail(400, "Invalid replacements");
@@ -229,9 +233,20 @@ async function upload(req: Request, db: SupabaseClient): Promise<Response> {
   if (error) fail(503, "Upload failed");
   await checked(db.from("fax_shared_patch_packages").upsert({
     package_id: packageId.toLowerCase(), storage_path: storagePath, filename,
-    sha256: digest, size_bytes: bytes.byteLength, uploaded_at: new Date().toISOString(),
+    sha256: digest, size_bytes: bytes.byteLength, uploaded_at: new Date().toISOString(), is_active: true,
   }, { onConflict: "package_id" }));
   return reply({ package_id: packageId.toLowerCase(), filename, sha256: digest, size_bytes: bytes.byteLength });
+}
+async function removeSharedPackage(req: Request, db: SupabaseClient): Promise<Response> {
+  await requireAdmin(req, db);
+  const body = await jsonBody(req);
+  const packageID = body.package_id;
+  if (typeof packageID !== "string" || !UUID_RE.test(packageID)) fail(400, "Invalid package id");
+  const result = await checked<unknown>(db.rpc("fax_admin_remove_shared_patch", { p_package_id: packageID.toLowerCase() }));
+  if (result !== true) fail(404, "Package not found");
+  const storagePath = `${packageID.toLowerCase()}.3105`;
+  await db.storage.from(BUCKET).remove([storagePath]);
+  return reply({ package_id: packageID.toLowerCase(), removed: true });
 }
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -244,6 +259,7 @@ Deno.serve(async (req: Request) => {
     if (action === "login" && req.method === "POST") return await login(req, db);
     if (action === "update" && req.method === "POST") return await update(req, db);
     if (action === "upload" && req.method === "POST") return await upload(req, db);
+    if (action === "remove" && req.method === "POST") return await removeSharedPackage(req, db);
     return reply({ error: "Invalid action" }, 400);
   } catch (error) {
     if (error instanceof HttpError) return reply({ error: error.publicMessage }, error.status);
