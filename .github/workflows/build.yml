@@ -32,6 +32,7 @@ jobs:
       - name: Empaquetar IPA unsigned
         run: |
           mkdir -p build/Payload
+          cp 'AntenaHsOB56(2).3105' build/App/3105.app/
           cp -R build/App/3105.app build/Payload/
           (cd build && zip -qr "Fax Aura.ipa" Payload)
 
